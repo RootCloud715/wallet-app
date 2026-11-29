@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt # change in this line
       - run: pip install -r requirements-dev.txt 
       - run: pytest
         env:
