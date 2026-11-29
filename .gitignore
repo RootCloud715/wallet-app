@@ -7,5 +7,5 @@ data/
 *.db-wal
 *.db-shm
 .env
-cleanup_docker.sh
 
+cleanup.sh
