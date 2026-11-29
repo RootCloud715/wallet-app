@@ -19,7 +19,7 @@ jobs:
       - run: pip install -r requirements-dev.txt 
       - run: pytest
         env:
-          JWT_SECRET: ci-only-not-a-real-secret-0123456789
+          JWT_SECRETS: ci-only-not-a-real-secret-0123456789
           ADMIN_KEY: ci-only-admin-key
       - run: docker build .
 
