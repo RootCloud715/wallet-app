@@ -4,6 +4,64 @@ A log of real problems I hit while building and testing this project. Newest fir
 
 ---
 
+## 2026-11-30: Broken workflow drill (deliberate, three breaks in CI)
+
+This was a drill. I broke `.github/workflows/ci.yml` three ways on a throwaway branch and tried to find each problem from the output alone.
+
+- **Break 1, bad YAML indentation:** GitHub reported the workflow file as invalid and pointed at the line with the problem, so the message alone was enough to fix it. A workflow that cannot be parsed never starts, so there is no failing test to read.
+- **Break 2, a one-letter typo in the requirements file name** (`requirement-dev.txt`): the pip step failed, and the log ended with `Process completed with exit code 1`. The actual error is a few lines above that last line, so the log has to be read upward from the exit code.
+- **Break 3, a misspelled variable name** (`JWT_SECRETS` instead of `JWT_SECRET` in the pytest step): CI stayed green. `tests/conftest.py` sets `JWT_SECRET` itself, before the app loads, so the value in the workflow is never used and a typo there changes nothing.
+- **Lesson:** a green check does not prove the CI environment is configured correctly. A typo can be invisible when something else supplies the value, which is a separate risk from a typo that breaks the build. Read the first failing step and the lines above the exit code. This also corrects the 2026-11-24 draft entry below, where I assumed the `JWT_SECRETS` typo would make the tests fail later.
+
+---
+
+## 2026-11-30: Mutable tag vs commit-SHA tags (drill, nothing broke)
+
+- **Mutable tag only:** I built version 1 as `wallet-app:demo` (ID `b3ea8ead6c5e`), changed `app/main.py`, and rebuilt under the same tag (ID `765157ab0b93`). `docker images -a wallet-app` then listed only the new image. Version 1 no longer appeared under any name, and only an ID I had written down could point back to it.
+- **With a second tag:** `demo` moved to the newest build while `sha-one` kept pointing at the older one, so a rollback means running the SHA tag.
+- **Gotcha:** image IDs here are manifest-list digests that include a per-build attestation, so rebuilding identical code gives a new ID. My first `sha-two` build had every layer cached and the same config as `sha-one`, yet a different ID (`762e16256f8a` against `90819361c486`). An ID difference alone does not prove the code differs. To prove it, change a real line and compare the content, for example with `grep` inside each image.
+- **My pipeline:** CI tags images with the commit SHA only. The GitHub package page showed tags that equal commit SHAs on `main`, so any published image maps to exact code.
+- **Lesson:** a mutable tag keeps no history. A SHA tag says which code is inside, and it makes a rollback a single command.
+
+---
+
+## 2026-11-30: Database outage drill (deliberate, nothing crashed)
+
+This was a drill. I stopped Postgres while the app was running, then added health checks and restart policies.
+
+- **During the outage (before any changes):** `/health` stayed `200`, `/ready` returned `503 database unavailable`, and `POST /auth/register` returned a bare `500 Internal Server Error`. The log ended with `failed to resolve host 'db': Name or service not known`. `docker compose ps` still showed the app as `Up`, because no health check existed.
+- **Recovery:** once the database was back, all three requests worked again without restarting the app (`pool_pre_ping=True` in `app/db.py`).
+- **Changes:** a health check on `app` that calls `/ready` (a Python one-liner, since the slim image has no curl, with `start_period`), and `restart: unless-stopped` on both services. The `db` health check and `depends_on` with `condition: service_healthy` were already there.
+- **Result:** with `db` stopped, the app showed `unhealthy` after about 40 seconds and returned to `healthy` about 30 seconds after `db` came back, with no restart (its uptime kept running).
+- **Restart policy:** a self-exit (SIGTERM sent to PID 1 from inside the container) gave `restarts=1` and the container came back. `docker kill` gave `exited` with `restarts=0` for both services. I predicted both would restart, and I was wrong about `docker kill`. I do not know why Docker treats them differently.
+- **Limits:** an `unhealthy` container is not restarted by `restart:`. The policy only acts when a container exits, so the health check gives visibility and start ordering, not recovery.
+- **Data:** the Postgres volume kept its rows after the database container was killed.
+- **Lesson:** `Up` does not mean working. A health check lets Compose and anything reading it see the truth. Test a restart policy with a real exit, because a manual `kill` can behave like a manual stop.
+
+---
+
+## 2026-11-29: Bloated image drill (deliberate, nothing crashed)
+
+This was a drill. I built an image the beginner way, then shrank it one change at a time.
+
+- **Result:** the bloated image was 1.66 GB on disk and 437 MB compressed, against 322 MB and 75.2 MB for my real image (about 5.2 and 5.8 times larger).
+- **Where the weight was:** the full `python:3.13.1` base. The layers pulled for it add up to about 382 MB compressed of the 437 MB total, roughly 87%.
+
+  | Step | Disk | Compressed |
+  |---|---|---|
+  | Full base, no `.dockerignore` | 1.83 GB | 473 MB |
+  | + `.dockerignore` | 1.66 GB | 437 MB |
+  | + `-slim` | 538 MB | 136 MB |
+  | + `--no-cache-dir` | 487 MB | 111 MB |
+  | + multi-stage | 322 MB | 75.2 MB |
+
+- **Build context:** 154 kB with `.dockerignore`, 120.63 MB without it. `COPY . .` copies whatever is in the folder, so `.dockerignore` is both a size control and a way to keep files like `.env` out of the image layers.
+- **Mistake in the first drill Dockerfile:** a doubled quote in the `CMD` line (`""app.main:app"`) would have built fine and only failed at run time.
+- **Caveat:** I am not sure `.dockerignore` was back in place for the `-slim` and `--no-cache-dir` builds, so those two rows may include the extra copied files. See the multi-stage item under "Still open".
+- **Lesson:** the base image is the biggest lever. Measure each change separately, or you cannot tell which one helped.
+
+---
+
 ## 2026-11-28: Root container drill (deliberate, nothing crashed)
 
 This was a drill. I commented out `USER appuser` in the Dockerfile, rebuilt, and compared the two images.
@@ -14,13 +72,15 @@ This was a drill. I commented out `USER appuser` in the Dockerfile, rebuilt, and
 - **Why it matters:** if an attacker breaks into a process running as root in a container, they hold root inside it, can change the app's code, and have a much better start at escaping to the host. As `appuser` they can write only to `/app/data`.
 - **Lesson:** a missing security control produces no error. The only way to know a container is non-root is to check with `whoami` or `id`. This is why the checks belong in the drill, and later in CI. Compare the 2026-11-17 entry: there the non-root user caused a crash, and the crash was the useful feedback.
 
+---
+
 ## 2026-11-26: Branch protection drill passed in CI because the test file was never collected
 
 This was a deliberate drill: a test that must fail, to prove a bad pull request cannot merge.
 
 - **Symptom:** I added a file with `assert 1 == 2`, opened a pull request, and CI went green. I expected red. `pytest -v` locally said `collected 23 items`, the same count as before the file existed.
 - **How I found the cause:** the count. 23 collected meant the new file was not part of the run. My `pytest.ini` has `testpaths = tests`, and pytest only collects files named `test_*.py` or `*_test.py`. My file was named `test-break-drill.py`, with hyphens, so pytest ignored it. The workflow itself was fine: it runs plain `pytest` with no `|| true`.
-- **Fix:** renamed it to `tests/test_break_drill.py`. Locally `pytest -v` then said `collected 24 items` with the new test `FAILED`. On GitHub the `CI / test` check failed with `1 failed, 23 passed`, `CI / publish` was skipped, and the **Merge pull request** button stayed disabled. I took a screenshot, closed the pull request without merging, and deleted the branch.
+- **Fix:** renamed it to `tests/test_break_drill.py`. Locally `pytest -v` then said `collected 24 items` with the new test `FAILED`. On GitHub the `CI / test` check failed with `1 failed, 23 passed`, `CI / publish` was skipped, and the **Merge pull request** button stayed disabled. I closed the pull request without merging and deleted the branch.
 - **Also checked:** a direct `git push origin main` is rejected by the ruleset, and a README-only pull request goes through once `CI / test` is green. So both the block and the normal path work.
 - **Lesson:** a test that is never collected passes silently, and a green check does not prove the tests ran. Check the collected count. A drill that does not fail the first time is also a finding: it showed my first attempt was wrong.
 
@@ -80,7 +140,7 @@ This was a deliberate drill: a test that must fail, to prove a bad pull request 
 None of these reached GitHub, but they are the mistakes a beginner is likely to make, so I am keeping them.
 
 - **Missing versions:** `uses: actions/checkout` with no `@version`. Every action needs a version, and pinning it is a supply-chain control.
-- **Typos that fail silently or late:** `requirement.txt` for `requirements.txt`, and `JWT_SECRETS` for `JWT_SECRET`. The second one would not crash anything. The app would just never see the variable, and the tests would fail later with a confusing error. Names must match exactly what the code reads, so I checked them with `grep`.
+- **Typos that fail silently or late:** `requirement.txt` for `requirements.txt`, and `JWT_SECRETS` for `JWT_SECRET`. The second one would not crash anything, and I assumed the tests would fail later with a confusing error. I tested that on 2026-11-30 (see that entry): CI stayed green, because `tests/conftest.py` sets `JWT_SECRET` itself. Names must match exactly what the code reads, so I checked them with `grep`.
 - **Structure errors in the publish job:** the job name was missing or at the wrong indent, `needs` and `if` sat at different depths, the actions were written as keys (`docker/login-action:`) instead of steps (`- uses: docker/login-action@...` with a `with:` block), and `runs-on` and a checkout step were missing.
 - **Wrong key:** `content: read` instead of `contents: read`.
 - **YAML syntax:** a stray colon after `docker/build-push-action@v7:` and `push: true` indented five spaces instead of ten. YAML indentation is the structure, and tabs are not allowed.
@@ -218,14 +278,15 @@ This one was a deliberate drill, not an accident. I had a working non-root Docke
 
 ## Still open
 
-- **Intermittent `401` in `test_insufficient_funds` on my WSL machine (found 2026-11-26).** With the drill file present, one local run gave `2 failed, 22 passed`: the intentional failure and `test_insufficient_funds`, which got `401` where it expected `422`. The same suite passed on GitHub's runner (`1 failed, 23 passed`, the one failure being the drill), and it had passed locally minutes earlier. This looks like the WSL clock problem from 2026-11-14, but I have not confirmed it. Plan: run that single test in a loop, check `grep -n leeway app/security.py`, compare `date` in WSL with Windows, then run the full suite 5 times in a row.
+- **Intermittent `401` in `test_insufficient_funds` on my WSL machine (found 2026-11-26).** With the drill file present, one local run gave `2 failed, 22 passed`: the intentional failure and `test_insufficient_funds`, which got `401` where it expected `422`. The same suite passed on GitHub's runner (`1 failed, 23 passed`, the one failure being the drill), and it had passed locally minutes earlier. Run alone, that test passed 8 times out of 8. On 2026-11-28 the WSL clock measured about 13 to 14 seconds behind Windows (UTC time from `wsl date -u` against PowerShell, in both orders). That is more than `leeway=10`, but a constant offset should not matter because tokens are issued and checked on the same clock. I did not run the clock-watcher script or five full suite runs, so the cause is not confirmed. Plan: sync the clock (`sudo hwclock -s`), watch for backwards steps while the full suite runs, and run the suite five times in a row.
+- **Registration returns a bare `500` when the database is down (found 2026-11-30).** A `503` with a JSON message would be more honest and would let clients retry. This needs a code change that catches the database error.
 - **Python versions differ across places.** My WSL venv runs Python 3.12.3, the CI runner uses 3.13 (3.13.18 in the last log), and the Dockerfile pins 3.13.1. Tests pass on both 3.12 and 3.13, but it would be cleaner to run the same minor version everywhere.
 - **`CI / publish` is marked Required in the ruleset but is skipped on pull requests by design.** GitHub treats a skipped job as passing, so it does no harm today. Only `test` needs to be required, so I plan to untick `publish` in the ruleset.
 - **Test users were written into the real dev database** while the imports in `conftest.py` were in the wrong order (2026-11-26). The data is only dev and test data, but it should be cleaned up. Move the files out of the way instead of deleting them, and the app will recreate them.
 - **Cause of the slowdown at 50 bot users is not measured, and the 50-user test has not been run on Postgres yet.** Candidates are password hashing (CPU), SQLite allowing only one writer at a time, or the bot and server sharing one laptop. Postgres at 20 users is also slower than SQLite (see the 2026-11-22 entry), so these may share a cause. Plan: compare average latency per endpoint from `/metrics`, then run 50 users against Postgres.
 - **Why the WSL clock steps backwards is not investigated.** The app now tolerates it.
 - **`StarletteDeprecationWarning` about `httpx` in the test client:** harmless for now, and Starlette is not pinned in `requirements.txt`.
-- **Docker image size, multi-stage did not shrink it:** the single-stage non-root image is 318 MB on disk (74.7 MB compressed) and the multi-stage image is 322 MB (75.2 MB), about 4 MB larger. The image built by CI measures the same as my local build (322 MB, 75.2 MB), so the difference is not caused by my machine. I predicted it would grow by about 50 MB, so I was off by roughly 12 times: stage 1 had almost nothing to throw away (a tiny `requirements.txt`, `--no-cache-dir`, and `psycopg[binary]` ships a prebuilt wheel, so no compiler). One likely cause is that `python -m venv` adds its own copy of pip (13 MB, measured with `du -sh`) on top of the one in the base image. That alone should have made it about 13 MB larger, not 4 MB, so the gap is not fully explained. Next step: compare `docker history` for both images layer by layer. Lesson: multi-stage pays off when the build stage needs compilers or headers that the runtime does not.
+- **Docker image size, multi-stage did not shrink it:** the single-stage non-root image is 318 MB on disk (74.7 MB compressed) and the multi-stage image is 322 MB (75.2 MB), about 4 MB larger. The image built by CI measures the same as my local build (322 MB, 75.2 MB), so the difference is not caused by my machine. I predicted it would grow by about 50 MB, so I was off by roughly 12 times: stage 1 had almost nothing to throw away (a tiny `requirements.txt`, `--no-cache-dir`, and `psycopg[binary]` ships a prebuilt wheel, so no compiler). One likely cause is that `python -m venv` adds its own copy of pip (13 MB, measured with `du -sh`) on top of the one in the base image. That alone should have made it about 13 MB larger, not 4 MB, so the gap is not fully explained. Next step: compare `docker history` for both images layer by layer. Lesson: multi-stage pays off when the build stage needs compilers or headers that the runtime does not. **New, unresolved (2026-11-29):** in the bloated-image drill, the multi-stage step cut 165 MB from the `--no-cache-dir` image (487 MB to 322 MB), which contradicts the 4 MB result above. The 165 MB is close to the 170 MB that `.dockerignore` was worth, so I suspect `.dockerignore` was still missing for the `-slim` and `--no-cache-dir` builds. To check, run `docker run --rm wallet-app:bloat4 ls -a /app` (if `.venv`, `.git` or `.env` appear, the context was copied in) and rebuild both steps with `.dockerignore` in place.
 - **GitHub Actions are pinned by major version tag (for example `@v7`), not by commit SHA.** A tag can be moved by the action's author, so pinning each action to a full commit SHA, with the version in a comment, is the stricter option. Planned as a later hardening step.
 
 ## Resolved from this list
