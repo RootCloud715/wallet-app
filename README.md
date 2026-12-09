@@ -56,6 +56,22 @@ Then open <http://localhost:8000/docs> for interactive API docs. To call protect
 
 The app refuses to start unless `JWT_SECRET` is set to at least 32 characters. That is intentional.
 
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Runtime["Docker Compose"]
+    A["Wallet API (FastAPI, non-root)"] -->|SQL| P[("Postgres")]
+    P --- V[("Data volume")]
+  end
+  C["Client / bot users"] -->|"HTTP + JWT, port 8000"| A
+
+  subgraph CI["GitHub Actions"]
+    E["PR or push to main"] --> T["pytest"] --> B["Build image"]
+    B -->|"main only"| G["GHCR (tagged with commit SHA)"]
+  end
+```
+
 ## Run with Docker
 
 The Dockerfile is a two-stage build. The first stage installs dependencies into a virtual environment, and the second stage copies only that environment and the `app/` folder onto a fresh `python:3.13.1-slim` base. It runs as a non-root user (`appuser`, UID 10001). No secrets are baked into the image: `JWT_SECRET` and `ADMIN_KEY` are passed at run time.
