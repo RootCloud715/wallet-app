@@ -66,8 +66,14 @@ def create_token(user_id: int) -> str:
 
 def decode_token(token: str) -> int | None:
     try:
+        # leeway tolerates small clock steps (e.g. WSL's clock jumping backwards), which
+        # otherwise make PyJWT reject a just-issued token as "not yet valid" (iat in the future).
         payload = jwt.decode(
-            token, jwt_secret(), algorithms=[ALGORITHM], options={"require": ["exp", "sub"]}
+            token,
+            jwt_secret(),
+            algorithms=[ALGORITHM],
+            options={"require": ["exp", "sub"]},
+            leeway=10,
         )
         return int(payload["sub"])
     except (jwt.PyJWTError, ValueError):
