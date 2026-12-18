@@ -2,7 +2,7 @@ name: CI
 on:
   push:
     branches: [main]
-  pull_request: 
+  pull_request:
 
 permissions:
   contents: read
@@ -10,17 +10,38 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: wallet
+          POSTGRES_PASSWORD: ci-only-db-password
+          POSTGRES_DB: wallet_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U wallet -d wallet_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - run: pip install -r requirements.txt 
-      - run: pip install -r requirements-dev.txt 
-      - run: pytest
+      - run: pip install -r requirements.txt
+      - run: pip install -r requirements-dev.txt
+      - name: pytest (SQLite)
+        run: pytest
         env:
           JWT_SECRET: ci-only-not-a-real-secret-0123456789
           ADMIN_KEY: ci-only-admin-key
+      - name: pytest (Postgres)
+        run: pytest
+        env:
+          JWT_SECRET: ci-only-not-a-real-secret-0123456789
+          ADMIN_KEY: ci-only-admin-key
+          TEST_DATABASE_URL: postgresql://wallet:ci-only-db-password@localhost:5432/wallet_test
       - run: docker build .
 
   publish:
@@ -42,4 +63,3 @@ jobs:
           context: .
           push: true
           tags: ghcr.io/rootcloud715/wallet-app:${{ github.sha }}
-
