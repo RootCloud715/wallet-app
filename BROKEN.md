@@ -4,6 +4,21 @@ A log of real problems I hit while building and testing this project. Newest fir
 
 ---
 
+## 2026-12-18: Running pytest on Postgres failed three different ways before it passed
+
+- **Symptom 1:** `TEST_DATABASE_URL=... pytest -q` gave `2 passed, 23 errors` after 37 seconds, ending in `RuntimeError: database not reachable after 30 tries: ... server closed the connection unexpectedly`. The two passing tests never touch the database. The 37 seconds is the app's 30 retries waiting for a database that never answered.
+- **How I found the cause:** `docker compose exec db pg_isready` said the database was accepting connections, so Postgres was fine and the route to it was not. `docker compose ps` showed the `db` service with only `5432/tcp` (not published) while the `app` service showed `0.0.0.0:5432->5432/tcp`. `git diff docker-compose.yml` showed that I had added my `127.0.0.1:5432:5432` line under `app`, not `db`. Docker was forwarding port 5432 to the app container, where nothing listens, so connections were accepted and then dropped.
+- **Fix:** removed the line from `app` and put it on `db`, then `docker compose up -d --force-recreate`. After that `docker compose ps` showed `127.0.0.1:5432->5432/tcp` on `db` and only port 8000 on `app`. The mapping is for local testing only, so it stays out of the committed Compose file.
+- **Symptom 2:** the suite passed once on a fresh `wallet_test`, then every later run gave `15 failed, 10 passed` in about 5.6 seconds. The first failure was `assert 409 == 201` registering `user_1`.
+- **Cause:** the test users are named `user_1`, `user_2` and so on, and Postgres kept them from the previous run. SQLite never showed this because each run used a fresh temp file.
+- **Fix:** `Base.metadata.drop_all(engine)` in `tests/conftest.py`, placed after the safety guard so it can only run on a database whose name ends in `_test`. Three runs in a row then gave `25 passed`.
+- **Symptom 3:** `password authentication failed for user "wallet_user"` right after adding that fix. I had typed a placeholder password in the URL. It looked like a `drop_all` bug for a minute, but the error message said otherwise. Reading the password from `.env` in the command fixed it.
+- **Also found while reviewing `git diff` before committing:** a leftover `print("DEBUG", ...)` in `tests/test_wallet.py`, and two lines of dead code after `return _make` in `tests/conftest.py`. Both came from earlier debugging and were removed.
+- **Lesson:** when a connection fails but the database reports healthy, check the path to it (published ports and which service owns them) before the database. A shared test database needs a reset between runs, and the reset needs a guard. Read the first real error line, not the SQLAlchemy help link. Review the full diff before every commit.
+
+
+---
+
 ## 2026-12-05: CI failed with `TypeError: get_logger()` while the same tests passed locally
 
 - **Symptom:** a documentation-only pull request (BROKEN.md and an image) failed CI. `Run pytest` ended with `23 failed` in 3.43 seconds and `TypeError: get_logger() takes 1 positional argument but 3 positional arguments (and 1 keyword-only argument) were given`, raised at `fastapi/telemetry/_asgi.py:332`. In WSL the same suite gave `23 passed`.
@@ -303,6 +318,7 @@ This one was a deliberate drill, not an accident. I had a working non-root Docke
 
 ## Resolved from this list
 
+- **The pytest suite now runs on Postgres, locally and in CI.** 25 passed on Postgres 16 three runs in a row locally. CI runs the suite on SQLite and on a Postgres service container. The setup is in `tests/conftest.py` (`TEST_DATABASE_URL`, a `_test` name guard and a table reset); see the 2026-12-18 entry for what went wrong on the way.
 - **The Postgres code path now runs against a real Postgres.** Postgres 16 in Docker Compose, 20 bot users, ended with `BALANCED`. The row-locking code in `_lock_rows` ran under concurrent transfers without errors or deadlocks. The volume held its data across `docker compose down` and `up -d`, and I saw no permission problems with it.
 - **Starlette was not pinned in `requirements.txt`.** It is now pinned (`starlette==1.10.0`) together with `opentelemetry-api==1.46.1`, after an unpinned dependency broke CI on 2026-12-05.
 - **Intermittent `401` on fresh tokens, about 3 runs in 10 on `main` (found 2026-12-14).** Different tests failed each time (`test_idempotency_key_prevents_double_payment`, `test_concurrent_transfers_cannot_overdraw`), always on a request made moments after login. Cause: `decode_token` in `app/security.py` called `jwt.decode` with no `leeway`, although the earlier entry above says `leeway=10` had been added, so that fix was no longer in the code. PyJWT checks `iat` against the current time, so when the WSL clock steps backwards by even a second, a just-issued token is rejected as "not yet valid" and `decode_token` returns `None`, which becomes a `401`. Fix: `leeway=10` restored, plus `tests/test_security.py`, which issues a token with the clock 3 seconds ahead and fails without the fix. A token issued 60 seconds in the future is still rejected. Lesson: a fix recorded in `BROKEN.md` needs a test, or it can disappear without anyone noticing.
