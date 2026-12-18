@@ -252,7 +252,29 @@ Books: minted 800000 cents, held 800000 cents -> BALANCED
 pytest -q
 ```
 
-The suite covers registration and login, password hashing, forged, expired, and unsigned tokens, transfer rules, idempotent retries, concurrent transfers that must not overdraw a wallet, history privacy and pagination, admin access, failure injection, and a complete bot run whose books must balance. It uses a throwaway SQLite database and its own secrets, so no environment setup is needed. The tests do not run against Postgres; that path was checked with the bot on the Compose stack. The same suite runs in CI on every pull request and push.
+The suite covers registration and login, password hashing, forged, expired, and unsigned tokens, transfer rules, idempotent retries, concurrent transfers that must not overdraw a wallet, history privacy and pagination, admin access, failure injection, and a complete bot run whose books must balance. By default it uses a throwaway SQLite database and its own secrets, so no environment setup is needed. It also runs on Postgres (see below). CI runs the whole suite twice on every pull request and push: once on SQLite and once on a Postgres 16 service container.
+
+### Run the tests on Postgres
+
+Set `TEST_DATABASE_URL` to a Postgres database whose name ends in `_test`. The suite refuses any other name, because it drops and recreates every table at the start of a run.
+
+```bash
+docker compose up -d db
+docker compose exec db psql -U <POSTGRES_USER> -d postgres -c 'create database wallet_test;'
+export TEST_DATABASE_URL="postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@localhost:5432/wallet_test"
+pytest -q
+```
+
+The `db` service does not publish its port, so `localhost:5432` only works if you publish it on the loopback address, for example in a git-ignored `docker-compose.override.yml`:
+
+```yaml
+services:
+  db:
+    ports:
+      - "127.0.0.1:5432:5432"
+```
+
+Do not publish it on all interfaces. Without `TEST_DATABASE_URL` the suite uses SQLite, so unset it when you want the default.
 
 ## Observability
 
@@ -282,7 +304,7 @@ curl -X POST localhost:8000/admin/chaos -H "X-Admin-Key: $ADMIN_KEY" \
 - **Tokens** are signed with a pinned algorithm, require an expiry, and reject unsigned or forged tokens.
 - **Fail fast.** The app will not start with a missing or short `JWT_SECRET`.
 - **Admin surface is opt-in.** Without `ADMIN_KEY`, admin routes return 404; with it, the key is compared in constant time.
-- **Postgres row locking.** On Postgres, both wallets are locked in a fixed order so opposite transfers cannot deadlock. SQLite needs no row locks because it serializes writers. This path ran under concurrent bot load in the Compose stack and the books balanced.
+- **Postgres row locking.** On Postgres, both wallets are locked in a fixed order so opposite transfers cannot deadlock. SQLite needs no row locks because it serializes writers. This path ran under concurrent bot load in the Compose stack and the books balanced, and the concurrent-transfer test passes on Postgres as well.
 - **Least privilege in the container.** The image runs as a non-root user, the application code is read-only to that user, and only the data folder is writable.
 - **Least privilege in the pipeline.** The workflow's token is read-only by default, and only the publish job can write packages.
 - **Database chosen by one variable.** The app reads only `DATABASE_URL`. Compose overrides it with a URL that points at the `db` service, so a value left in `.env` cannot silently send the app back to SQLite.
@@ -291,7 +313,7 @@ curl -X POST localhost:8000/admin/chaos -H "X-Admin-Key: $ADMIN_KEY" \
 
 These are deliberate gaps, and several are targets for later hardening work:
 
-- Postgres is supported and verified in Docker Compose with 20 bot users, but the pytest suite (locally and in CI) still runs on SQLite, and the 50-user load test has not been run on Postgres.
+- Postgres is supported and verified in Docker Compose with 20 bot users, and the pytest suite (25 tests) passes on it locally and in CI. The 50-user load test has not been run on Postgres.
 - Postgres in Compose is slower than SQLite at 20 users (p95 about 350 ms against 156 ms). The cause is not measured yet.
 - SQLite allows one writer at a time, which limits write throughput under heavy load.
 - When run without Compose, the default SQLite file is lost when the container is removed.
