@@ -8,6 +8,35 @@ It is a practice project for DevOps and DevSecOps: the app is intentionally smal
 
 **Mock money only.** This project does not process real payments. Never store real card, bank, or personal data in it.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    bot["Bot users<br/>bot/bot.py"]
+    dev["Browser or curl"]
+
+    subgraph compose["Docker Compose stack"]
+        app["app: FastAPI<br/>non-root, port 8000"]
+        db[("db: Postgres 16<br/>port not published")]
+        vol[("pgdata volume")]
+        app -->|SQL| db
+        db --- vol
+    end
+
+    bot -->|HTTP| app
+    dev -->|HTTP| app
+
+    subgraph ci["GitHub Actions"]
+        test["test: pytest on SQLite and Postgres,<br/>then docker build"]
+        publish["publish: push to main only"]
+        test --> publish
+    end
+
+    publish -->|image tagged with commit SHA| ghcr["GHCR"]
+```
+
+Compose builds the app image locally from the `Dockerfile`. The image in GHCR is published by CI and is not used by the Compose stack.
+
 ## Features
 
 - **Accounts and auth:** registration, login, and JWT bearer tokens (30-minute lifetime)
@@ -148,7 +177,7 @@ The workflow lives in `.github/workflows/ci.yml` and runs on every pull request 
 
 | Job | Runs on | What it does |
 |---|---|---|
-| `test` | Pull requests and pushes to `main` | Checks out the code, sets up Python 3.13, installs `requirements.txt` and `requirements-dev.txt`, runs `pytest`, then builds the Docker image without pushing it |
+| `test` | Pull requests and pushes to `main` | Checks out the code, sets up Python 3.13, installs `requirements.txt` and `requirements-dev.txt`, runs `pytest` on SQLite and again on a Postgres 16 service container, then builds the Docker image without pushing it |
 | `publish` | Pushes to `main` only, after `test` passes | Logs in to GitHub Container Registry and pushes the image tagged with the commit SHA |
 
 How it is set up:
@@ -349,7 +378,10 @@ wallet-app/
 │   ├── __init__.py
 │   ├── conftest.py
 │   ├── test_wallet.py
-│   └── test_bot.py
+│   ├── test_bot.py
+│   └── test_security.py # token checks still work after small clock steps
+├── docs/
+│   └── blocked-pr.png   # screenshot of a pull request blocked by a failing test
 ├── .dockerignore        # keeps .venv, data, .env, .git out of the image
 ├── .env.example
 ├── .gitignore
