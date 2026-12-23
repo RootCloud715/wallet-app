@@ -16,7 +16,7 @@ from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from . import models, security
+from . import security
 from .database import IS_SQLITE, Base, engine, get_db, wait_for_db
 from .models import Transaction, User
 
