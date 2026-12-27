@@ -22,3 +22,9 @@ module "network" {
   my_ip  = var.my_ip
 }
 
+module "database" {
+  source             = "../../modules/database"
+  env                = "dev"
+  private_subnet_ids = module.network.private_subnet_ids
+  db_sg_id           = module.network.db_sg_id
+}
