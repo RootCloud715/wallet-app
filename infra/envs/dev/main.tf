@@ -28,3 +28,16 @@ module "database" {
   private_subnet_ids = module.network.private_subnet_ids
   db_sg_id           = module.network.db_sg_id
 }
+variable "image_tag" { type = string }
+
+module "app" {
+  source     = "../../modules/app"
+  env        = "dev"
+  subnet_id  = module.network.public_subnet_id
+  sg_id      = module.network.app_sg_id
+  image_tag  = var.image_tag
+  depends_on = [module.database, module.network]
+}
+
+output "app_url" { value = module.app.app_url }
+output "instance_id" { value = module.app.instance_id }

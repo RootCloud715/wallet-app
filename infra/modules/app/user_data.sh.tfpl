@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+dnf install -y docker
+systemctl enable --now docker
+
+get() {
+  aws ssm get-parameter --region ${region} --name "/wallet/${env}/$1" \
+    --with-decryption --query Parameter.Value --output text
+}
+
+DB_URL=$(get DATABASE_URL)
+JWT=$(get JWT_SECRET)
+ADMIN=$(get ADMIN_KEY)
+
+umask 077
+mkdir -p /etc/wallet
+printf 'DATABASE_URL=%s\nJWT_SECRET=%s\nADMIN_KEY=%s\n' "$DB_URL" "$JWT" "$ADMIN" > /etc/wallet/app.env
+
+docker run -d --name wallet --restart unless-stopped -p 8000:8000 \
+  --env-file /etc/wallet/app.env \
+  ghcr.io/rootcloud715/wallet-app:${image_tag}
