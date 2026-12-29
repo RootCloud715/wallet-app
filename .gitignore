@@ -16,3 +16,6 @@ docker-compose.override.yml
 .terraform/
 *.tfstate*
 *.tfvars
+
+#patch
+step6.patch

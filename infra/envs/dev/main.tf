@@ -10,29 +10,26 @@ terraform {
 provider "aws" {
   region = "ap-south-1"
   default_tags {
-    tags = { Project = "wallet", Env = "dev" }
+    tags = { Project = "wallet", Env = var.env }
   }
 }
 
-variable "my_ip" { type = string }
-
 module "network" {
   source = "../../modules/network"
-  env    = "dev"
+  env    = var.env
   my_ip  = var.my_ip
 }
 
 module "database" {
   source             = "../../modules/database"
-  env                = "dev"
+  env                = var.env
   private_subnet_ids = module.network.private_subnet_ids
   db_sg_id           = module.network.db_sg_id
 }
-variable "image_tag" { type = string }
 
 module "app" {
   source     = "../../modules/app"
-  env        = "dev"
+  env        = var.env
   subnet_id  = module.network.public_subnet_id
   sg_id      = module.network.app_sg_id
   image_tag  = var.image_tag
